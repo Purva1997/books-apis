@@ -1,0 +1,239 @@
+-readme file
+-get url from env ----
+-push on git
+-documentation(description
+)
+
+
+
+import os
+from fastapi import FastAPI,status,HTTPException,Depends
+from pydantic import BaseModel
+import models
+from database import sessionLocal
+from fastapi.security import OAuth2PasswordBearer,OAuth2PasswordRequestForm
+from datetime import timedelta, datetime
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
+
+
+# Get configuration from environment variables
+SECRET_KEY = os.getenv("SECRET_KEY")
+ALGORITHM = os.getenv("ALGORITHM")
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES"))
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./test.db")
+API_URL = os.getenv("API_URL", "http://localhost:8000")
+
+# Print environment variables status
+print("🔧 Environment Variables Status:")
+print(f"SECRET_KEY: {'✅ Loaded' if os.getenv('SECRET_KEY') else '⚠️ Using default'}")
+print(f"ALGORITHM: {'✅ Loaded' if os.getenv('ALGORITHM') else '⚠️ Using default'}")
+print(f"ACCESS_TOKEN_EXPIRE_MINUTES: {'✅ Loaded' if os.getenv('ACCESS_TOKEN_EXPIRE_MINUTES') else '⚠️ Using default'}")
+print(f"DATABASE_URL: {'✅ Loaded' if os.getenv('DATABASE_URL') else '⚠️ Using default'}")
+print(f"API_URL: {'✅ Loaded' if os.getenv('API_URL') else '⚠️ Using default'}")
+print(f"Current API URL: {API_URL}")
+print("-" * 50)
+
+db = {
+    "john": {
+        "username": "john",
+        "full_name": "John Doe",
+        "email": "johndoe@example.com",
+        "hashed_password": "$2b$12$EMqNqKHBlgeGalm25R07FOXvcbhZO6G4JhuQKk1c7ZjNZcd6dH0iS",
+        "disabled": False,
+    }
+}
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+
+class TokenData(BaseModel):
+    username: str | None = None
+
+class User(BaseModel):
+    username: str
+    email: str | None = None
+    full_name: str | None = None
+    disabled: bool | None = None
+
+class UserInDB(User):
+    hashed_password: str
+
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl = "token")
+
+app = FastAPI()
+#db = (sessionLocal())
+
+
+def verify_password(plain_password, hashed_password):
+    return pwd_context.verify(plain_password, hashed_password)
+
+def get_password_hash(password):
+    return pwd_context.hash(password)
+
+def get_user(db, username: str):
+    if username in db:
+        user_data = db[username]
+        return UserInDB(**user_data)
+    
+    return None
+    
+def authenticate_user(db,username: str, password: str):
+    user = get_user(db,username)
+    if not user:
+        return False
+    if not verify_password(password, user.hashed_password):
+        return False
+    return user
+
+def create_access_token(data: dict, expires_delta: timedelta | None = None):
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(minutes=15)
+
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+async def get_current_user(token: str = Depends(oauth2_scheme)):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Not valid credentials",
+        headers={"WWW-Authenticate": "Bearer"}
+    )
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        if username is None:
+            raise credentials_exception
+            
+        token_data = TokenData(username=username)
+    except JWTError:
+        raise credentials_exception
+
+    user = get_user(db, username=token_data.username)
+    if user is None:
+        raise credentials_exception
+    return user
+
+
+async def get_current_active_user(current_user: UserInDB = Depends(get_current_user)):
+    if current_user.disabled:
+        raise HTTPException(status_code=400, detail="Inactive user")
+    return current_user
+
+
+
+@app.post("/token", response_model=Token)
+async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+    user = authenticate_user(db, form_data.username, form_data.password)
+    print(f"form_data.username: {form_data.username}")
+    print(f"form_data.password: {form_data.password}")
+    print(f"user: {user}")
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(data={"sub": user.username}, expires_delta=access_token_expires)
+    return {"access_token": access_token, "token_type": "bearer"}
+
+
+@app.get("/users/me", response_model=User)
+async def read_users_me(current_user:User = Depends(get_current_active_user)):
+    return current_user
+
+@app.get("/users/me/items")
+async def read_own_items(current_user:User = Depends(get_current_active_user)):
+    return [{"item_id":"1","owner":current_user}]
+
+
+pwd = get_password_hash("john123")
+print(f"pwd: {pwd}")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    
+class OurDataBase(BaseModel):
+    class Config:
+        orm_mode = True
+
+class Book(OurDataBase):
+    id: int
+    name: str
+    age: int
+    gender: bool    
+    email: str
+    phone: int 
+    address: str
+    city: str
+    state: str
+    pin: int
+    country: str
+
+@app.get('/getallpersons', response_model = list[Book], status_code=200)
+def get_all_persons():
+    db = sessionLocal()
+    persons = db.query(models.Book).all()
+    return persons
+
+
+@app.post('/addperson',response_model = Book, status_code=201)
+def add_person(book: Book):
+    new_person = models.Book (name = book.name, age = book.age, gender = book.gender, email = book.email, phone = book.phone, address = book.address, city = book.city, state = book.state, pin = book.pin, country = book.country)
+
+    db.add(new_person)
+    find_person = db.query(models.Book).filter(models.Book.id == book.id).first()
+    if find_person is not None:
+        raise HTTPException(status_code=400, detail="Book already exists")
+    db.commit()
+    db.refresh(new_person)
+    return new_person
+
+@app.put('/updateperson/{person_id}',response_model = Book,status_code=200)
+def update_person(person_id: int, book:Book):
+    find_person = db.query(models.Book).filter(models.Book.id == person_id).first()
+    find_person.name = book.name
+    find_person.age = book.age
+    find_person.gender = book.gender
+    find_person.email = book.email
+    find_person.phone = book.phone
+    find_person.address = book.address
+    find_person.city = book.city
+    find_person.state = book.state
+    find_person.pin = book.pin
+    find_person.country = book.country
+    db.commit()
+    db.refresh(find_person)
+    return find_person
+
+
+
+@app.delete('/deleteperson/{person_id}',response_model = Book,status_code=200)
+def delete_person(person_id: int):
+    find_person = db.query(models.Book).filter(models.Book.id == person_id).first()
+    db.delete(find_person)
+    db.commit()
+    return find_person
